@@ -1,0 +1,47 @@
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.spec
+
+# Personal source videos (never commit)
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.mkv
+*.MKV
+*.avi
+*.AVI
+*.webm
+*.WEBM
+
+# Generated outputs, analysis caches & local state tracking
+output/
+.processed_videos.json
+*_analysis_cache.pkl.gz
+*.pkl.gz
+timestamps.json
+timestamps.csv
+
+# Downloaded model weights
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

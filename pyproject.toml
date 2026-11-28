@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clavel"
+version = "1.0.0"
+description = "CLI tool that dynamically tracks two sparring boxers on a ring (YOLO11-Pose + ByteTrack), crops smoothly, and extracts highlights."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+keywords = ["boxing", "sparring", "computer-vision", "yolo11", "pose-estimation", "bytetrack", "ffmpeg", "highlights"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "ultralytics>=8.3.0",
+    "opencv-python>=4.9.0",
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "lap>=0.5.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/courchef/clavel"
+Repository = "https://github.com/courchef/clavel"
+Issues = "https://github.com/courchef/clavel/issues"
+
+[project.scripts]
+clavel = "clavel.cli:main"
+
+[tool.setuptools]
+packages = ["clavel"]
