@@ -1,6 +1,6 @@
 # clavel
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/courchef/clavel/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![YOLO11-Pose](https://img.shields.io/badge/YOLO11-Pose%20%2B%20ByteTrack-00FFFF.svg)](https://github.com/ultralytics/ultralytics)
 
@@ -27,7 +27,20 @@ Linux Python CLI tool that analyzes boxing sparring footage, dynamically tracks 
 - Linux with **Python 3.10+** and **FFmpeg / ffprobe** in `PATH` (e.g. `sudo apt install ffmpeg`).
 - *(Optional)* NVIDIA GPU (CUDA / NVDEC / NVENC) or AMD GPU (ROCm).
 
-### Install as a CLI command (`clavel`)
+### Install from PyPI (recommended)
+
+```bash
+# With uv (isolated CLI install)
+uv tool install clavel
+
+# Or run directly without installing
+uvx clavel --help
+
+# With pipx or pip
+pipx install clavel
+```
+
+### Install from source (editable CLI command)
 
 ```bash
 git clone https://github.com/courchef/clavel.git
@@ -228,8 +241,8 @@ output/
 
 ## Contributing
 
-Contributions, bug reports, and feature requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions, bug reports, and feature requests are welcome! See [CONTRIBUTING.md](https://github.com/courchef/clavel/blob/main/CONTRIBUTING.md).
 
 ## License
 
-This project is licensed under the **MIT License**. See [LICENSE](LICENSE) for details.
+This project is licensed under the **MIT License**. See [LICENSE](https://github.com/courchef/clavel/blob/main/LICENSE) for details.

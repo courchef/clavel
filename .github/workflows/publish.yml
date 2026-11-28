@@ -1,0 +1,77 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & verify distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify package version & syntax
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python -m py_compile clavel/*.py
+          python - <<'EOF'
+          import os, tomllib
+          from pathlib import Path
+          import clavel
+
+          meta = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_ver = meta["project"]["version"]
+          assert clavel.__version__ == pkg_ver, (
+              f"Version mismatch: clavel.__version__={clavel.__version__!r} != pyproject.toml {pkg_ver!r}"
+          )
+          if os.environ.get("EVENT_NAME") == "release":
+              tag = os.environ.get("RELEASE_TAG", "").lstrip("v")
+              assert tag == pkg_ver, (
+                  f"Release tag {os.environ.get('RELEASE_TAG')!r} does not match pyproject.toml version {pkg_ver!r}"
+              )
+          print(f"Verified version: {pkg_ver}")
+          EOF
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+  pypi-publish:
+    name: Publish release to PyPI
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/clavel
+    permissions:
+      id-token: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
