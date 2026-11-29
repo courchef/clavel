@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from typing import Iterator, Optional
@@ -61,15 +63,151 @@ def _snap_cfr_fps(fps: float) -> float:
     return round(fps, 3)
 
 
+_MIN_VALID_UNIX_TS = 946684800.0  # 2000-01-01T00:00:00Z (rejects 1904/1970 unset clocks)
+
+
+def _parse_iso_timestamp(raw: Optional[str]) -> Optional[tuple[float, bool]]:
+    """Parse container ISO-8601 timestamp into (unix_utc_seconds, has_explicit_tz_offset).
+
+    Handles Apple QuickTime offsets like '+0200' / '-0500', standard 'Z' UTC strings,
+    fractional seconds, and space-separated timestamps. Returns None on unset/invalid dates.
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+
+    # Normalize space separator -> 'T'
+    if len(s) >= 19 and s[10] == " ":
+        s = s[:10] + "T" + s[11:]
+
+    # Distinguish explicit numeric TZ offset (e.g. -0500 / +02:00) from bare 'Z'
+    # (GoPro and some cameras write local wall-clock time labeled with 'Z').
+    has_explicit_offset = False
+    if s.endswith(("Z", "z")):
+        s_norm = s[:-1] + "+00:00"
+    else:
+        m_tz = re.search(r"([+-])(\d{2}):?(\d{2})$", s)
+        if m_tz:
+            has_explicit_offset = True
+            s_norm = s[: m_tz.start()] + f"{m_tz.group(1)}{m_tz.group(2)}:{m_tz.group(3)}"
+        else:
+            s_norm = s
+
+    # Truncate >6 fractional second digits (nanoseconds) so fromisoformat succeeds on Python 3.10+
+    s_norm = re.sub(r"(\.\d{6})\d+", r"\1", s_norm)
+
+    try:
+        dt = datetime.fromisoformat(s_norm)
+    except ValueError:
+        return None
+
+    if dt.tzinfo is None:
+        # Treat naive container tags as UTC (consistent with MP4 mvhd); cross-device matcher
+        # handles local-time-as-UTC offsets via audio verification.
+        dt = dt.replace(tzinfo=timezone.utc)
+
+    ts = dt.timestamp()
+    if ts < _MIN_VALID_UNIX_TS:
+        return None
+    return ts, has_explicit_offset
+
+
+def _parse_filename_timestamp(video_path: Path) -> Optional[tuple[float, bool]]:
+    """Extract fallback timestamp from common phone/camera naming conventions."""
+    stem = video_path.stem
+    # Google Pixel: PXL_YYYYMMDD_HHMMSS[mmm] (always UTC)
+    m_pxl = re.search(r"(?:^|_)PXL_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(\d{3})?", stem, re.IGNORECASE)
+    if m_pxl:
+        try:
+            ms = int(m_pxl.group(7) or 0)
+            dt = datetime(
+                int(m_pxl.group(1)),
+                int(m_pxl.group(2)),
+                int(m_pxl.group(3)),
+                int(m_pxl.group(4)),
+                int(m_pxl.group(5)),
+                int(m_pxl.group(6)),
+                ms * 1000,
+                tzinfo=timezone.utc,
+            )
+            ts = dt.timestamp()
+            if ts >= _MIN_VALID_UNIX_TS:
+                return ts, True
+        except ValueError:
+            pass
+
+    # Generic Android / DJI / camera: VID_YYYYMMDD_HHMMSS or YYYYMMDD_HHMMSS (local time)
+    m_gen = re.search(r"(?:^|[_-])(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(?:$|[_.-])", stem)
+    if m_gen:
+        try:
+            local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+            dt = datetime(
+                int(m_gen.group(1)),
+                int(m_gen.group(2)),
+                int(m_gen.group(3)),
+                int(m_gen.group(4)),
+                int(m_gen.group(5)),
+                int(m_gen.group(6)),
+                tzinfo=local_tz,
+            )
+            ts = dt.timestamp()
+            if ts >= _MIN_VALID_UNIX_TS:
+                return ts, False
+        except ValueError:
+            pass
+
+    return None
+
+
+def _infer_device_hint(
+    video_path: Path,
+    fmt_tags: dict,
+    streams: list[dict],
+) -> str:
+    """Best-effort camera/phone family hint ('apple', 'android', 'gopro', or '')."""
+    lower_fmt = {str(k).lower(): str(v).lower() for k, v in (fmt_tags or {}).items()}
+    handlers = " ".join(
+        str((s.get("tags") or {}).get("handler_name", "")).lower() for s in streams
+    )
+    all_text = " ".join(list(lower_fmt.keys()) + list(lower_fmt.values()) + [handlers])
+    stem_u = video_path.stem.upper()
+
+    if "gopro" in all_text or re.match(r"^(GX|GH|GP|GOPR)\d{4,}", stem_u):
+        return "gopro"
+    if (
+        "com.apple.quicktime" in all_text
+        or "apple" in lower_fmt.get("com.apple.quicktime.make", "")
+        or "core media" in handlers
+        or (video_path.suffix.lower() == ".mov" and re.match(r"^IMG_\d{4}", stem_u))
+    ):
+        return "apple"
+    if (
+        "com.android" in all_text
+        or "android" in all_text
+        or "google" in all_text
+        or "samsung" in all_text
+        or stem_u.startswith(("PXL_", "VID_"))
+        or "videohandle" in handlers
+    ):
+        return "android"
+    return ""
+
+
 def probe_video(video_path: Path) -> VideoMetadata:
-    """Extract technical video & audio metadata using ffprobe."""
+    """Extract technical video, audio, and creation-time metadata using ffprobe."""
     check_ffmpeg_available()
     cmd = [
         "ffprobe",
         "-v",
         "error",
         "-show_entries",
-        "format=duration:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_frames,sample_rate,channels,duration:stream_side_data=rotation:stream_tags=rotate",
+        (
+            "format=duration:format_tags:"
+            "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,"
+            "nb_frames,sample_rate,channels,duration:stream_side_data=rotation:stream_tags"
+        ),
         "-of",
         "json",
         str(video_path),
@@ -85,6 +223,7 @@ def probe_video(video_path: Path) -> VideoMetadata:
     info = json.loads(proc.stdout)
     streams = info.get("streams", [])
     fmt = info.get("format", {})
+    fmt_tags = fmt.get("tags") or {}
 
     vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
     if vstream is None:
@@ -140,6 +279,44 @@ def probe_video(video_path: Path) -> VideoMetadata:
     audio_sr = int(astream.get("sample_rate", 48000)) if has_audio else 48000
     audio_ch = int(astream.get("channels", 2)) if has_audio else 2
 
+    # Parse creation timestamp (prefer timezone-aware Apple QuickTime tag -> container creation_time
+    # -> video stream creation_time -> filename timestamp -> filesystem mtime).
+    fmt_tags_lower = {str(k).lower(): v for k, v in fmt_tags.items()}
+    vtags_lower = {str(k).lower(): v for k, v in tags.items()}
+    creation_time: Optional[float] = None
+    creation_source = ""
+    creation_tz_aware = False
+
+    tag_candidates = [
+        ("apple_quicktime", fmt_tags_lower.get("com.apple.quicktime.creationdate")),
+        ("format_tag", fmt_tags_lower.get("creation_time")),
+        ("stream_tag", vtags_lower.get("creation_time")),
+    ]
+    for src_name, raw_val in tag_candidates:
+        parsed = _parse_iso_timestamp(raw_val)
+        if parsed is not None:
+            creation_time, creation_tz_aware = parsed
+            creation_source = src_name
+            break
+
+    if creation_time is None:
+        parsed_fn = _parse_filename_timestamp(video_path)
+        if parsed_fn is not None:
+            creation_time, creation_tz_aware = parsed_fn
+            creation_source = "filename"
+
+    if creation_time is None:
+        try:
+            mtime = float(video_path.stat().st_mtime)
+            if mtime >= _MIN_VALID_UNIX_TS:
+                creation_time = mtime
+                creation_source = "mtime"
+                creation_tz_aware = True
+        except OSError:
+            pass
+
+    device_hint = _infer_device_hint(video_path, fmt_tags, streams)
+
     return VideoMetadata(
         path=video_path.resolve(),
         width=width,
@@ -152,6 +329,10 @@ def probe_video(video_path: Path) -> VideoMetadata:
         audio_channels=audio_ch,
         codec_name=str(vstream.get("codec_name", "")),
         rotation=rotation,
+        creation_time=creation_time,
+        creation_time_source=creation_source,
+        creation_time_tz_aware=creation_tz_aware,
+        device_hint=device_hint,
     )
 
 
@@ -859,3 +1040,252 @@ def extract_audio_impact_scores(
     denom = max(ceil - floor, 1e-6)
     norm = np.clip((log_arr - floor) / denom, 0.0, 1.0)
     return norm.astype(np.float32)
+
+
+def extract_mono_audio(
+    video_path: Path,
+    sample_rate: int = 8000,
+    start_sec: float = 0.0,
+    duration_sec: Optional[float] = None,
+) -> Optional[np.ndarray]:
+    """Decode a sample-accurate mono float32 audio slice via FFmpeg hybrid seeking."""
+    start_sec = max(0.0, float(start_sec))
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
+
+    # Hybrid seek: fast seek 2s before target, then sample-accurate output seek
+    fast_ss = max(0.0, start_sec - 2.0)
+    fine_ss = start_sec - fast_ss
+    if fast_ss > 0.0:
+        cmd += ["-ss", f"{fast_ss:.6f}"]
+    cmd += ["-i", str(video_path)]
+    if fine_ss > 1e-6:
+        cmd += ["-ss", f"{fine_ss:.6f}"]
+    if duration_sec is not None:
+        cmd += ["-t", f"{max(0.05, float(duration_sec)):.6f}"]
+    cmd += [
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        str(int(sample_rate)),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, capture_output=True, check=False)
+    if res.returncode != 0 or len(res.stdout) < 4:
+        return None
+    valid_len = (len(res.stdout) // 4) * 4
+    arr = np.frombuffer(res.stdout[:valid_len], dtype=np.float32).copy()
+    return arr if len(arr) > 0 else None
+
+
+def extract_audio_envelope(
+    video_path: Path,
+    sample_rate: int = 4000,
+    env_fps: float = 200.0,
+    start_sec: float = 0.0,
+    duration_sec: Optional[float] = None,
+) -> Optional[np.ndarray]:
+    """Stream mono audio into a compact AGC-invariant bandpass log-RMS envelope.
+
+    Bandpass 250-1800 Hz + 2s local-mean removal makes this invariant to mic EQ,
+    waterproof GoPro cases, phone AGC pumping, and gym reverberation phase.
+    """
+    sample_rate = int(sample_rate)
+    hop_samples = max(1, int(round(sample_rate / float(env_fps))))
+    actual_env_fps = sample_rate / float(hop_samples)
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
+    start_sec = max(0.0, float(start_sec))
+    if start_sec > 0.0:
+        fast_ss = max(0.0, start_sec - 2.0)
+        fine_ss = start_sec - fast_ss
+        if fast_ss > 0.0:
+            cmd += ["-ss", f"{fast_ss:.6f}"]
+        cmd += ["-i", str(video_path)]
+        if fine_ss > 1e-6:
+            cmd += ["-ss", f"{fine_ss:.6f}"]
+    else:
+        cmd += ["-i", str(video_path)]
+    if duration_sec is not None:
+        cmd += ["-t", f"{max(0.1, float(duration_sec)):.6f}"]
+    cmd += [
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_file)
+
+    hi_hz = min(1800.0, 0.45 * sample_rate)
+    lo_hz = min(250.0, 0.25 * hi_hz)
+    sos = butter(4, [lo_hz, hi_hz], btype="bandpass", fs=sample_rate, output="sos")
+    zi = sosfilt_zi(sos) * 0.0
+
+    # Read 5-second blocks (exact multiple of hop_samples)
+    blocks_per_chunk = max(1, int(round(5.0 * actual_env_fps)))
+    chunk_samples = blocks_per_chunk * hop_samples
+    chunk_bytes = chunk_samples * 4
+    rms_chunks: list[np.ndarray] = []
+
+    try:
+        assert proc.stdout is not None
+        while True:
+            raw = FFmpegFrameReader._read_exact(proc.stdout, chunk_bytes)
+            if not raw:
+                break
+            valid_samples = len(raw) // 4
+            n_blocks = valid_samples // hop_samples
+            if n_blocks == 0:
+                break
+            samples = np.frombuffer(raw[: n_blocks * hop_samples * 4], dtype=np.float32)
+            filtered, zi = sosfilt(sos, samples, zi=zi)
+            framed = filtered.reshape((n_blocks, hop_samples))
+            rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12).astype(np.float32)
+            rms_chunks.append(rms)
+        proc.wait()
+        if proc.returncode != 0 or not rms_chunks:
+            return None
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+        stderr_file.close()
+
+    rms_all = np.concatenate(rms_chunks).astype(np.float64)
+    if len(rms_all) < 10:
+        return None
+
+    # Log compression handles wide dynamic range between soft talking and bell/glove hits
+    med = max(float(np.median(rms_all)), 1e-6)
+    log_env = np.log1p(rms_all / med)
+
+    # Subtract 2-second local moving average to eliminate phone AGC pumping & room floor drift
+    win = max(5, int(round(2.0 * actual_env_fps)))
+    if len(log_env) > win:
+        kernel = np.ones(win, dtype=np.float64) / float(win)
+        pad_l = win // 2
+        pad_r = win - 1 - pad_l
+        padded = np.pad(log_env, (pad_l, pad_r), mode="edge")
+        local_mean = np.convolve(padded, kernel, mode="valid")
+        detrended = log_env - local_mean
+    else:
+        detrended = log_env - float(np.mean(log_env))
+
+    std = float(np.std(detrended))
+    if std < 1e-6:
+        return None
+    norm = np.clip(detrended / std, -5.0, 5.0)
+    return norm.astype(np.float32)
+
+
+def build_multicam_audio_track(
+    segments: list[tuple[Optional[Path], float, float, float]],
+    output_path: Path,
+    sample_rate: int = 48000,
+    channels: int = 2,
+    crossfade_sec: float = 0.25,
+) -> Optional[Path]:
+    """Assemble a continuous stereo AAC track from one or more camera audio spans.
+
+    Each segment is (audio_path_or_None, local_start_sec, duration_sec, speed_ratio),
+    where speed_ratio = local_rate / global_rate (1.0 for the reference clock).
+    """
+    valid_segs = [s for s in segments if s[2] > 0.02]
+    if not valid_segs:
+        return None
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
+    filter_parts: list[str] = []
+    input_idx = 0
+
+    for idx, (src_path, local_start, dur, speed_ratio) in enumerate(valid_segs):
+        label = f"a{idx}"
+        if src_path is None:
+            ch_layout = "stereo" if channels == 2 else "mono"
+            filter_parts.append(
+                f"anullsrc=r={sample_rate}:cl={ch_layout},"
+                f"atrim=duration={dur:.6f},asetpts=PTS-STARTPTS[{label}]"
+            )
+            continue
+
+        local_start = max(0.0, float(local_start))
+        # Read slightly extra when crossfading or adjusting tempo
+        src_dur = max(0.05, float(dur) * max(0.95, min(1.05, float(speed_ratio))))
+        fast_ss = max(0.0, local_start - 2.0)
+        fine_ss = local_start - fast_ss
+        if fast_ss > 0.0:
+            cmd += ["-ss", f"{fast_ss:.6f}"]
+        cmd += ["-i", str(src_path)]
+
+        chain = [f"[{input_idx}:a:0]"]
+        filters = [
+            f"atrim=start={fine_ss:.6f}:duration={src_dur + 0.15:.6f}",
+            "asetpts=PTS-STARTPTS",
+            f"aresample={sample_rate}:async=1",
+            f"aformat=channel_layouts={'stereo' if channels == 2 else 'mono'}",
+        ]
+        if abs(speed_ratio - 1.0) > 1e-5:
+            clamped = max(0.5, min(2.0, float(speed_ratio)))
+            filters.append(f"atempo={clamped:.8f}")
+        filters.append(f"atrim=duration={dur:.6f}")
+        filters.append("asetpts=PTS-STARTPTS")
+        filter_parts.append(chain[0] + ",".join(filters) + f"[{label}]")
+        input_idx += 1
+
+    if len(valid_segs) == 1:
+        out_label = "[a0]"
+    else:
+        # Concatenate with gentle short fades at segment boundaries to avoid clicks
+        faded_labels: list[str] = []
+        for idx, (_, _, dur, _) in enumerate(valid_segs):
+            fade_d = min(crossfade_sec, max(0.01, dur * 0.2))
+            fl = f"af{idx}"
+            f_ops: list[str] = []
+            if idx > 0:
+                f_ops.append(f"afade=t=in:st=0:d={fade_d:.4f}")
+            if idx < len(valid_segs) - 1:
+                f_ops.append(f"afade=t=out:st={max(0.0, dur - fade_d):.4f}:d={fade_d:.4f}")
+            if f_ops:
+                filter_parts.append(f"[a{idx}]{','.join(f_ops)}[{fl}]")
+                faded_labels.append(f"[{fl}]")
+            else:
+                faded_labels.append(f"[a{idx}]")
+        filter_parts.append(
+            "".join(faded_labels) + f"concat=n={len(valid_segs)}:v=0:a=1[aout]"
+        )
+        out_label = "[aout]"
+
+    cmd += [
+        "-filter_complex",
+        ";".join(filter_parts),
+        "-map",
+        out_label,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ar",
+        str(sample_rate),
+        "-ac",
+        str(channels),
+        str(output_path),
+    ]
+    res = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+    )
+    if res.returncode != 0:
+        logger.warning("Failed to build stitched multicam audio track: %s", res.stderr.strip())
+        return None
+    return output_path

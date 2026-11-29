@@ -102,6 +102,7 @@ class ProcessedStateManager:
         base_dir: Path,
         outputs: list[Path],
         status: str = "completed",
+        extra: Optional[dict] = None,
     ) -> dict:
         """Record a successfully exported video in `.processed_videos.json`."""
         stat = video_path.stat()
@@ -127,6 +128,8 @@ class ProcessedStateManager:
             "processed_at": now_iso,
             "outputs": rel_outputs,
         }
+        if extra:
+            entry.update(extra)
         self._data.setdefault("videos", {})[key] = entry
         self._save_atomic()
         return entry

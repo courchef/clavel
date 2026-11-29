@@ -15,6 +15,7 @@ Linux Python CLI tool that analyzes boxing sparring footage, dynamically tracks 
   - Automatically skips initial warmup and shadowboxing on both the full training export and highlights (via shared depth plane, glove reach, face-to-face alignment, guard posture, and group-shadowboxing detection).
   - Scores sparring intensity every `0.5 s` using active-pair motion, proximity, and log-compressed FFmpeg/SciPy glove-impact audio peaks, with dual-threshold hysteresis (`--threshold` / `--sustain-threshold`) and JSON/CSV timestamp reports.
 - **Automatic orientation correction (`--rotate auto`)**: Respects MP4 rotation metadata and visually checks sample frames via YOLO11-Pose to auto-correct upside-down (`180°`) or sideways (`90°`/`270°`) recordings.
+- **Zero-clap multi-camera montage (`--multicam`, `--montage`)**: Drop overlapping footage from mixed devices (iPhone, Android, GoPro, action cams) into the same folder. Pairs sessions via container timestamps (handling iPhone start vs. Android end times and GoPro local-time-as-UTC offsets), locks sync to millisecond precision + compensates quartz clock drift via 2-stage ambient audio correlation (no clap or cue required), and builds an auto-switching director montage (`switch`, default), side-by-side (`split`), or picture-in-picture (`pip`) with one continuous master audio track.
 - **Hardware acceleration & fast workflows**:
   - Auto-uses CUDA/ROCm (PyTorch), NVIDIA NVDEC hardware decode/resize (`hevc_cuvid` / `h264_cuvid`), and NVENC encoding (`h264_nvenc` / `hevc_nvenc`), falling back cleanly to CPU / `libx264`.
   - VFR-safe CFR audio/video sync, `--fast` preview mode (~5 min for 35 min 4K), reusable analysis cache (`--use-cache`), and lossless stream-copy re-cutting (`--no-crop` / `--from-timestamps`).
@@ -124,7 +125,27 @@ clavel run sparring.mp4 --roi 0.10,0.15,0.90,0.95 --debug
 clavel run sparring.mp4 --roi 0.05,0.15,0.75,0.15,0.95,0.98,0.05,0.98
 ```
 
-### 5. Reuse cache (`--use-cache`), direct re-cut (`--from-timestamps`), and reprocess (`--force`)
+### 5. Multi-camera montage (mixed iPhone / Android / GoPro — no clap needed)
+
+Place two (or more) overlapping recordings of the same sparring session in the same folder and run `clavel` normally. `clavel` pairs overlapping sessions via metadata and fine-syncs them to millisecond precision (including clock-drift compensation) using ambient gym audio:
+
+```bash
+# Inspect detected multi-cam sessions in the folder
+clavel
+
+# Default: auto-switching director montage with one continuous master audio track
+clavel run
+
+# Side-by-side split-screen or Picture-in-Picture (reusing cached YOLO tracks)
+clavel run --montage split --use-cache
+clavel run --montage pip --use-cache
+
+# Force pairing two specific files (e.g. stripped metadata) or disable auto-pairing
+clavel run cam1.mp4 cam2.MOV --multicam on
+clavel run --multicam off
+```
+
+### 6. Reuse cache (`--use-cache`), direct re-cut (`--from-timestamps`), and reprocess (`--force`)
 
 ```bash
 # Final 1080p export reusing the saved YOLO cache
@@ -172,6 +193,7 @@ pyinstaller --onedir --name clavel --collect-all ultralytics clavel/__main__.py
 │   ├── tracker.py             # YOLO11-Pose + ByteTrack, pair scoring, orientation & cache
 │   ├── framing.py             # Dynamic crop box, Savitzky-Golay / EMA, pan/zoom limits
 │   ├── highlights.py          # 0.5s intensity scoring, warmup skip & JSON/CSV reports
+│   ├── multicam.py            # Cross-device pairing, 2-stage audio sync, director & montage renderer
 │   ├── video_io.py            # FFmpeg/ffprobe, CUVID NVDEC, NVENC/x264, stream copy, audio
 │   └── debug_viz.py           # Annotated --debug renderer with skeletons & live HUD
 ├── requirements.txt
@@ -212,6 +234,18 @@ output/
 | `--start` / `--duration` | `0.0` / `None` | Start time and duration (s) for excerpts and `--debug` (`30s` default for `--debug`) |
 | `--ratio` / `--output-height` | `16:9` / `1080` | Output aspect ratio and target height (px) |
 | `--force` | `False` | Reprocess videos already recorded in `.processed_videos.json` |
+
+### Multi-Camera Montage Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--multicam` | `auto` | Multi-cam pairing: `auto` (metadata + audio verification), `on` (force combine), or `off` |
+| `--montage` | `switch` | Montage layout: `switch` (auto-director cuts), `split` (side-by-side), or `pip` (picture-in-picture) |
+| `--sync` | `auto` | Sync mode: `auto` (metadata + ambient audio fine-sync & drift), `audio`, or `metadata` |
+| `--sync-offset` | `None` | Manual sync offset (s) for Cam 2 relative to Cam 1 (overrides auto sync) |
+| `--min-shot-duration` | `4.0` | Minimum seconds on one angle before auto-switching (unless fighters are occluded) |
+| `--max-shot-duration` | `18.0` | Max seconds on one angle before cutting for variety (`0` disables rhythm cuts) |
+| `--audio-cam` | `None` | 1-based camera index for the continuous master audio track (`None` = auto) |
 
 ### Advanced Boxing Options (Auto-Tracking & Highlights)
 
