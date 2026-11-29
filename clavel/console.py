@@ -202,6 +202,33 @@ class ConsoleUI:
             span = dur_str
         self.print_line(f"\n[Bout {index}/{total}] {filename}  ({width}x{height} @ {fps:.2f}fps, {span})")
 
+    def multicam_bout_header(
+        self,
+        index: int,
+        total: int,
+        session_name: str,
+        montage_style: str,
+        fps: float,
+        duration: float,
+        overlap_duration: float,
+        camera_lines: list[str],
+        excerpt: Optional[tuple[float, float]] = None,
+    ) -> None:
+        if not self.show_summary:
+            return
+        dur_str = format_duration(duration)
+        if excerpt is not None:
+            span = f"{dur_str} -> excerpt {int(excerpt[0])}s-{int(excerpt[1])}s"
+        else:
+            span = dur_str
+        ov_str = format_duration(overlap_duration)
+        self.print_line(
+            f"\n[Bout {index}/{total}] {len(camera_lines)}-CAM MONTAGE: {session_name}  "
+            f"({montage_style}, {fps:.2f}fps, {span}, overlap {ov_str})"
+        )
+        for line in camera_lines:
+            self.print_line(f"    • {line}")
+
     def step_done(self, text: str) -> None:
         self.print_line(f"  ✓ {text}")
 

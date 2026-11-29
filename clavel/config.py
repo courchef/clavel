@@ -26,6 +26,10 @@ class VideoMetadata:
     codec_name: str = ""
     rotation: int = 0
     extra_rotation_cw: int = 0  # Auto-detected or manual visual CW correction (0, 90, 180, 270)
+    creation_time: Optional[float] = None  # Unix timestamp (UTC seconds) when available
+    creation_time_source: str = ""  # 'apple_quicktime', 'format_tag', 'stream_tag', 'filename', 'mtime'
+    creation_time_tz_aware: bool = False  # True if explicit TZ offset (not bare 'Z') was recorded
+    device_hint: str = ""  # 'apple', 'android', 'gopro', or ''
 
     @property
     def stem(self) -> str:
@@ -254,6 +258,15 @@ class TrackerConfig:
     crf: Optional[int] = None  # None -> auto (27 h264_nvenc, 28 hevc_nvenc, 23 libx264, 26 libx265)
     max_bitrate: str = "6M"  # VBV maxrate cap ('0' or '' to disable)
     fast_mode: bool = False  # Low-res/fast-encode preview mode (<5 min on 35-min 4K video)
+
+    # Multi-camera montage
+    multicam_mode: str = "auto"  # 'auto', 'on', 'off'
+    montage_style: str = "switch"  # 'switch', 'split', 'pip'
+    sync_mode: str = "auto"  # 'auto', 'audio', 'metadata'
+    sync_offset: Optional[float] = None  # Manual offset (s) for cam 2 relative to cam 1
+    min_shot_duration: float = 4.0  # Min seconds before auto-switching angles
+    max_shot_duration: float = 18.0  # Max seconds before rhythm cut (0 disables)
+    audio_cam: Optional[int] = None  # 1-based camera index for master audio (None = auto)
 
     @property
     def aspect_ratio(self) -> float:
